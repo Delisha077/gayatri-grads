@@ -1,149 +1,73 @@
-<?php declare(strict_types = 1);
-namespace TheSeer\Tokenizer;
+<?php
 
-class Tokenizer {
+/*
+ * This file is part of the Symfony package.
+ *
+ * (c) Fabien Potencier <fabien@symfony.com>
+ *
+ * For the full copyright and license information, please view the LICENSE
+ * file that was distributed with this source code.
+ */
 
+namespace Symfony\Component\CssSelector\Parser\Tokenizer;
+
+use Symfony\Component\CssSelector\Parser\Handler;
+use Symfony\Component\CssSelector\Parser\Reader;
+use Symfony\Component\CssSelector\Parser\Token;
+use Symfony\Component\CssSelector\Parser\TokenStream;
+
+/**
+ * CSS selector tokenizer.
+ *
+ * This component is a port of the Python cssselect library,
+ * which is copyright Ian Bicking, @see https://github.com/SimonSapin/cssselect.
+ *
+ * @author Jean-François Simon <jeanfrancois.simon@sensiolabs.com>
+ *
+ * @internal
+ */
+class Tokenizer
+{
     /**
-     * Token Map for "non-tokens"
-     *
-     * @var array
+     * @var Handler\HandlerInterface[]
      */
-    private const MAP = [
-        '(' => 'T_OPEN_BRACKET',
-        ')' => 'T_CLOSE_BRACKET',
-        '[' => 'T_OPEN_SQUARE',
-        ']' => 'T_CLOSE_SQUARE',
-        '{' => 'T_OPEN_CURLY',
-        '}' => 'T_CLOSE_CURLY',
-        ';' => 'T_SEMICOLON',
-        '.' => 'T_DOT',
-        ',' => 'T_COMMA',
-        '=' => 'T_EQUAL',
-        '<' => 'T_LT',
-        '>' => 'T_GT',
-        '+' => 'T_PLUS',
-        '-' => 'T_MINUS',
-        '*' => 'T_MULT',
-        '/' => 'T_DIV',
-        '?' => 'T_QUESTION_MARK',
-        '!' => 'T_EXCLAMATION_MARK',
-        ':' => 'T_COLON',
-        '"' => 'T_DOUBLE_QUOTES',
-        '@' => 'T_AT',
-        '&' => 'T_AMPERSAND',
-        '%' => 'T_PERCENT',
-        '|' => 'T_PIPE',
-        '$' => 'T_DOLLAR',
-        '^' => 'T_CARET',
-        '~' => 'T_TILDE',
-        '`' => 'T_BACKTICK'
-    ];
+    private array $handlers;
 
-    public function parse(string $source): TokenCollection {
-        $result = new TokenCollection();
+    public function __construct()
+    {
+        $patterns = new TokenizerPatterns();
+        $escaping = new TokenizerEscaping($patterns);
 
-        if ($source === '') {
-            return $result;
-        }
-
-        $tokens = \token_get_all($source);
-
-        $lastToken = new Token(
-            $tokens[0][2],
-            'Placeholder',
-            ''
-        );
-
-        foreach ($tokens as $pos => $tok) {
-            if (\is_string($tok)) {
-                $token = new Token(
-                    $lastToken->getLine(),
-                    self::MAP[$tok],
-                    $tok
-                );
-                $result->addToken($token);
-                $lastToken = $token;
-
-                continue;
-            }
-
-            $line   = $tok[2];
-            $values = \preg_split('/\R+/Uu', $tok[1]);
-
-            if (!$values) {
-                $result->addToken(
-                    new Token(
-                        $line,
-                        \token_name($tok[0]),
-                        '{binary data}'
-                    )
-                );
-
-                continue;
-            }
-
-            foreach ($values as $v) {
-                $token = new Token(
-                    $line,
-                    \token_name($tok[0]),
-                    $v
-                );
-                $lastToken = $token;
-                $line++;
-
-                if ($v === '') {
-                    continue;
-                }
-
-                $result->addToken($token);
-            }
-        }
-
-        return $this->fillBlanks($result, $lastToken->getLine());
+        $this->handlers = [
+            new Handler\WhitespaceHandler(),
+            new Handler\IdentifierHandler($patterns, $escaping),
+            new Handler\HashHandler($patterns, $escaping),
+            new Handler\StringHandler($patterns, $escaping),
+            new Handler\NumberHandler($patterns),
+            new Handler\CommentHandler(),
+        ];
     }
 
-    private function fillBlanks(TokenCollection $tokens, int $maxLine): TokenCollection {
-        $prev = new Token(
-            0,
-            'Placeholder',
-            ''
-        );
+    /**
+     * Tokenize selector source code.
+     */
+    public function tokenize(Reader $reader): TokenStream
+    {
+        $stream = new TokenStream();
 
-        $final = new TokenCollection();
-        $prevLine = $prev->getLine();
-
-        foreach ($tokens as $token) {
-            $line = $token->getLine();
-            $gap = $line - $prevLine;
-
-            while ($gap > 1) {
-                $linebreak = new Token(
-                    $prevLine + 1,
-                    'T_WHITESPACE',
-                    ''
-                );
-                $final->addToken($linebreak);
-                $prevLine = $linebreak->getLine();
-                $gap--;
+        while (!$reader->isEOF()) {
+            foreach ($this->handlers as $handler) {
+                if ($handler->handle($reader, $stream)) {
+                    continue 2;
+                }
             }
 
-            $final->addToken($token);
-            $prevLine = $line;
+            $stream->push(new Token(Token::TYPE_DELIMITER, $reader->getSubstring(1), $reader->getPosition()));
+            $reader->moveForward(1);
         }
 
-        $gap = $maxLine - $prevLine;
-
-        while ($gap > 0) {
-            $linebreak = new Token(
-                $prevLine + 1,
-                'T_WHITESPACE',
-                ''
-            );
-            $final->addToken($linebreak);
-            $prevLine = $linebreak->getLine();
-            $gap--;
-        }
-
-        return $final;
+        return $stream
+            ->push(new Token(Token::TYPE_FILE_END, null, $reader->getPosition()))
+            ->freeze();
     }
 }
